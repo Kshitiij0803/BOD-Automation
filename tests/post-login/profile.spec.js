@@ -1,21 +1,13 @@
 // @ts-check
 
 const { test, expect } = require('../fixtures');
-const { DASHBOARD_URL } = require('../helpers/auth');
+const { DASHBOARD_URL, openDashboard } = require('../helpers/auth');
+const { VIEW, enableFlutterAccessibility } = require('../pages/flutter-app');
 
-const VIEW = 'flutter-view';
 const PROFILE_BUTTON = 'Profile Button';
 const MY_PROFILE_ACTION = /my profile/i;
 const LOGOUT_ACTION = /^log\s*out$/i;
 const MARGIN_CALCULATOR_URL = 'https://www.torusdigital.com/calculators/margin-calculator-app';
-
-async function enableFlutterAccessibility(page) {
-  const enableButton = page.getByRole('button', { name: /enable accessibility/i });
-  if (await enableButton.count()) {
-    await enableButton.evaluate((button) => button.click());
-    await expect(enableButton).toBeHidden();
-  }
-}
 
 async function openProfileMenu(page) {
   await expect(page).toHaveURL(DASHBOARD_URL);
@@ -43,7 +35,7 @@ async function expectLogoutVisible(page) {
 }
 
 async function openMyProfileScreen(page) {
-  await page.goto(DASHBOARD_URL, { waitUntil: 'commit' });
+  await openDashboard(page);
   const myProfile = await openProfileMenu(page);
   await myProfile.click({ force: true });
   await expect(page.locator(VIEW)).toBeVisible();
@@ -99,7 +91,7 @@ test.describe('Profile section', () => {
 
   test('Margin Calculator opens from the Profile menu', async ({ dashboardPage: page }) => {
     test.setTimeout(60_000);
-    await page.goto(DASHBOARD_URL, { waitUntil: 'commit' });
+    await openDashboard(page);
     await openProfileMenu(page);
 
     const toolsAndCalculators = page.getByRole('button', {

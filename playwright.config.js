@@ -29,7 +29,8 @@ export default defineConfig({
   ],
   /* Shared settings for all the projects below. See https://playwright.dev/docs/api/class-testoptions. */
   use: {
-    headless: !!process.env.CI,
+    // Keep local runs fast by default; set HEADED=1 when browser UI is useful.
+    headless: process.env.HEADED !== '1',
     screenshot: 'only-on-failure',
     /* Base URL to use in actions like `await page.goto('')`. */
     // baseURL: 'http://localhost:3000',
@@ -42,7 +43,13 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium',
-      use: { ...devices['Desktop Chrome'] },
+      use: {
+        ...devices['Desktop Chrome'],
+        // NSE intermittently terminates HTTP/2 navigations in Chromium.
+        // HTTP/1.1 keeps the external quote checks usable without weakening
+        // their data assertions.
+        launchOptions: { args: ['--disable-http2'] },
+      },
     },
 
     /* Test against mobile viewports. */

@@ -1,11 +1,15 @@
 // @ts-check
 
 const { test, expect } = require('../fixtures');
-const { DASHBOARD_URL, closeExperiencePopup } = require('../helpers/auth');
+const { DASHBOARD_URL, closeExperiencePopup, openDashboard } = require('../helpers/auth');
+const {
+  VIEW,
+  enableFlutterAccessibility,
+  clickFlutterAt: clickFlutter,
+} = require('../pages/flutter-app');
 
 const DASHBOARD_TITLE = 'Torus | Dashboard';
 const CLASSIC_DASHBOARD_URL = 'https://classic-app.torusdigital.com/dashboard';
-const VIEW = 'flutter-view';
 const TORUS_PROFILE_BUTTON = 'Profile Button';
 
 function normalizeProfileName(value) {
@@ -83,32 +87,26 @@ function safePageUrl(rawUrl) {
   return `${url.origin}${url.pathname}${url.hash.split('?')[0]}`;
 }
 
-async function clickFlutter(page, x, y) {
-  const view = page.locator(VIEW);
-  const bounds = await view.boundingBox();
-  if (!bounds) {
-    throw new Error('The dashboard Flutter view is not visible.');
-  }
-  await view.click({ position: { x: bounds.width * x, y: bounds.height * y } });
-  return { view, bounds };
-}
-
-async function enableFlutterAccessibility(page) {
-  const enableButton = page.getByRole('button', { name: /enable accessibility/i });
-  if (await enableButton.count()) {
-    await enableButton.evaluate((button) => button.click());
-  }
-}
-
 async function findStoreControl(page, storeName, accessibleName = new RegExp(storeName, 'i')) {
   const name = accessibleName;
+  const storeLink = /play/i.test(storeName)
+    ? page.locator('a[href*="play.google.com" i]')
+    : page.locator('a[href*="apps.apple.com" i], a[href*="itunes.apple.com" i]');
   const candidates = [
+    storeLink.last(),
     page.getByRole('link', { name }).last(),
     page.getByRole('button', { name }).last(),
     page.getByText(name).last(),
   ];
-  for (const candidate of candidates) {
-    if (await candidate.isVisible().catch(() => false)) return candidate;
+  await enableFlutterAccessibility(page);
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    for (const candidate of candidates) {
+      if (await candidate.isVisible().catch(() => false)) return candidate;
+    }
+    // The Flutter dashboard lazily builds its lower sections as they enter view.
+    await page.mouse.move(640, 600);
+    await page.mouse.wheel(0, 700);
+    await page.waitForTimeout(250);
   }
   throw new Error(`Could not find a visible ${storeName} download control on the dashboard.`);
 }
@@ -349,9 +347,8 @@ test('Advisory opens Alphaniti with the same first name as Torus', async ({ dash
   await enableFlutterAccessibility(page);
   const torusProfileName = await readProfileName(page.locator('body'), 'Torus profile');
 
-  await page.goto(DASHBOARD_URL, { waitUntil: 'commit' });
+  await openDashboard(page);
   await expect(page.locator(VIEW)).toBeVisible();
-  await closeExperiencePopup(page);
   await enableFlutterAccessibility(page);
 
   const advisoryButton = page.getByRole('button', { name: 'Advisory', exact: true });

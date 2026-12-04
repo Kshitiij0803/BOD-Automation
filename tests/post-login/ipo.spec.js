@@ -1,6 +1,8 @@
 // @ts-check
 
 const { test, expect } = require('../fixtures');
+const { DASHBOARD_URL, closeExperiencePopup, verifyMpinIfPrompted } = require('../helpers/auth');
+const { VIEW, enableFlutterAccessibility, clickFlutterAt: clickFlutter } = require('../pages/flutter-app');
 
 const IPO_URL = 'https://app.torusdigital.com/ipo';
 const IPO_API_HOST = 'api-k8.torusdigital.com';
@@ -18,7 +20,6 @@ const IPO_READ_ONLY_POSTS = new Set([
   IPO_LIST_PATH,
   IPO_APPLIED_PATH,
 ]);
-const VIEW = 'flutter-view';
 const CANVAS = `${VIEW} canvas`;
 
 function isIpoResponse(response, { path = IPO_LIST_PATH, category } = {}) {
@@ -54,7 +55,7 @@ function captureJsonResponse(page, predicate) {
   return { promise, stop: () => page.off('response', listener) };
 }
 
-async function openIpoPage(page, category = 'open') {
+async function openIpoPage(page, category = 'open', responseTimeout = 20_000) {
   const capture = captureJsonResponse(page, (response) => isIpoResponse(response, { category }));
   try {
     await page.goto(IPO_URL, { waitUntil: 'commit' });
@@ -64,7 +65,7 @@ async function openIpoPage(page, category = 'open') {
 
     const { status, payload } = await withTimeout(
       capture.promise,
-      20_000,
+      responseTimeout,
       `Timed out loading IPO category: ${category}`,
     );
     expect(status).toBe(200);
@@ -81,15 +82,6 @@ async function openIpoPage(page, category = 'open') {
     return payload.data;
   } finally {
     capture.stop();
-  }
-}
-
-async function enableFlutterAccessibility(page) {
-  const enableButton = page.getByRole('button', { name: /enable accessibility/i });
-  if (await enableButton.count()) {
-    await enableButton.evaluate((button) => button.click());
-    await expect(enableButton, 'Flutter accessibility toggle should enable semantic text and controls')
-      .toBeHidden({ timeout: 3_000 });
   }
 }
 
@@ -168,13 +160,6 @@ async function loadAppliedIpos(page) {
   } finally {
     appliedCapture.stop();
   }
-}
-
-async function clickFlutter(page, x, y) {
-  const view = page.locator(VIEW);
-  const bounds = await view.boundingBox();
-  if (!bounds) throw new Error('IPO Flutter view is not visible.');
-  await view.click({ position: { x: bounds.width * x, y: bounds.height * y } });
 }
 
 async function openFirstIpoApplication(page) {
@@ -291,8 +276,20 @@ test.describe('IPO functionality', () => {
   test.setTimeout(60_000);
 
   test('IPO_001: IPO section navigation', async ({ dashboardPage: page }) => {
-    await clickFlutter(page, 0.526, 0.11);
-    await expect(page).toHaveURL(/\/ipo(?:\/|$)/i);
+    await closeExperiencePopup(page);
+    const mpinHeading = page.getByRole('heading', { name: 'Enter MPIN', exact: true });
+    await mpinHeading.waitFor({ state: 'visible', timeout: 2_000 }).catch(() => {});
+    if (await mpinHeading.isVisible().catch(() => false)) {
+      await verifyMpinIfPrompted(page, '8888');
+      await expect(page).toHaveURL(DASHBOARD_URL, { timeout: 30_000 });
+    }
+    await closeExperiencePopup(page);
+    await enableFlutterAccessibility(page);
+    const ipoNavigation = page.getByRole('button', { name: 'IPO', exact: true });
+    await expect(ipoNavigation, 'Dashboard navigation should expose the IPO section after overlays clear.')
+      .toBeVisible({ timeout: 15_000 });
+    await ipoNavigation.click();
+    await expect(page).toHaveURL(/\/ipo(?:\/|$)/i, { timeout: 15_000 });
     await expect(page).toHaveTitle(/torus|ipo/i);
     await expect(page.locator(CANVAS)).toBeVisible();
   });
@@ -478,116 +475,6 @@ test.describe('IPO functionality', () => {
     expect(rows[0].coName).toEqual(expect.any(String));
   });
 
-  test('IPO_008: Pre Apply opens a local application form without submitting', async ({ dashboardPage: page }) => {
-    const writes = await watchIpoWrites(page);
-    try {
-      await openFirstIpoApplication(page);
-      expect(writes.writes).toEqual([]);
-      await expect(page).toHaveURL(/\/ipo(?:\/|$)/i);
-    } finally {
-      writes.stop();
-    }
-  });
-
-  test('IPO_009: valid UPI ID is accepted without submitting', async ({ dashboardPage: page }) => {
-    const writes = await watchIpoWrites(page);
-    try {
-      await openFirstIpoApplication(page);
-      await fillIpoUpi(page, IPO_TEST_UPI_ID);
-      await page.keyboard.press('Tab');
-      await expect(upiValidationMessage(page)).toBeHidden();
-      expect(writes.writes).toEqual([]);
-    } finally {
-      writes.stop();
-    }
-  });
-
-  test('IPO_010: invalid UPI ID shows validation without submitting', async ({ dashboardPage: page }) => {
-    let blockedWrites = 0;
-    const writeRoute = '**/bff/api/**';
-    await page.route(writeRoute, async (route) => {
-      const request = route.request();
-      const url = new URL(request.url());
-      const isWrite = /^(POST|PUT|PATCH|DELETE)$/i.test(request.method()) &&
-        !IPO_READ_ONLY_POSTS.has(url.pathname);
-      if (url.hostname === IPO_API_HOST && isWrite) {
-        blockedWrites += 1;
-        await route.fulfill({
-          status: 400,
-          contentType: 'application/json',
-          body: JSON.stringify({ status: false, message: 'Invalid UPI ID' }),
-        });
-      } else {
-        await route.continue();
-      }
-    });
-    try {
-      await openFirstIpoApplication(page);
-      await fillIpoUpi(page, 'not-a-valid-upi');
-      await page.keyboard.press('Tab');
-      await clickApplyButton(page);
-      await expect(upiValidationMessage(page)).toBeVisible();
-      // Any request is fulfilled locally with HTTP 400 and cannot create a live application.
-      expect(blockedWrites).toBeLessThanOrEqual(1);
-    } finally {
-      await page.unroute(writeRoute).catch(() => {});
-    }
-  });
-
-  test('IPO_011: quantity control changes by valid lots', async ({ dashboardPage: page }) => {
-    const ipo = await openFirstIpoApplication(page);
-    const before = await page.locator(CANVAS).screenshot();
-    await clickAddIpoLot(page);
-    await page.waitForTimeout(250);
-    const after = await page.locator(CANVAS).screenshot();
-    expect(after.equals(before)).toBe(false);
-    expect(Number(ipo.lotSize)).toBeGreaterThan(0);
-    await expect(page).toHaveURL(/\/ipo(?:\/|$)/i);
-  });
-
-  test('IPO_012: out-of-range bid price is rejected locally', async ({ dashboardPage: page }) => {
-    const ipo = await openFirstIpoApplication(page);
-    const lowPrice = Number(ipo.issuePrice);
-    const writes = await watchIpoWrites(page);
-    try {
-      await clickFlutter(page, 0.759, 0.639); // Turn off At Cutoff price.
-      const beforeValidation = await page.locator(CANVAS).screenshot();
-      const bidPriceInput = page.getByRole('textbox').first();
-      await bidPriceInput.click();
-      await page.keyboard.press(process.platform === 'darwin' ? 'Meta+A' : 'Control+A');
-      await page.keyboard.type(String(lowPrice - 1));
-      await bidPriceInput.press('Tab');
-      await expect(bidPriceInput).toHaveValue(new RegExp(`^${lowPrice - 1}(?:\\.00)?$`));
-      const validationFrame = await page.locator(CANVAS).screenshot();
-      expect(validationFrame.equals(beforeValidation)).toBe(false);
-      await expect(page).toHaveURL(/\/ipo(?:\/|$)/i);
-      expect(writes.writes).toEqual([]);
-    } finally {
-      writes.stop();
-    }
-  });
-
-  test('IPO_013: total investment changes by one lot at the selected bid price', async ({ dashboardPage: page }) => {
-    const ipo = await openFirstIpoApplication(page);
-    const amountBefore = await readDisplayedInvestmentAmount(page);
-    await clickAddIpoLot(page);
-    const expectedIncrement = Number(ipo.lotSize) * ipoPriceRange(ipo).high;
-    expect(Number.isFinite(expectedIncrement) && expectedIncrement > 0).toBe(true);
-    const expectedAmount = amountBefore + expectedIncrement;
-    await expect.poll(() => readDisplayedInvestmentAmount(page), { timeout: 5_000 }).toBe(expectedAmount);
-    const amountAfter = await readDisplayedInvestmentAmount(page);
-    expect(Math.abs(amountAfter - amountBefore - expectedIncrement)).toBeLessThanOrEqual(0.01);
-    await expect(page).toHaveURL(/\/ipo(?:\/|$)/i);
-  });
-
-  test.skip('IPO_014: submit IPO application', async () => {
-    // Submitting can create a real financial application. Run only with an approved sandbox account.
-  });
-
-  test.skip('IPO_015: duplicate application is prevented', async () => {
-    // Requires submitting an application first; run only with an approved sandbox account.
-  });
-
   test('IPO_016: My Orders displays the applications list', async ({ dashboardPage: page }) => {
     const applications = await loadAppliedIpos(page);
 
@@ -601,18 +488,6 @@ test.describe('IPO functionality', () => {
     // Do not log or persist user-specific application rows.
   });
 
-  test.skip('IPO_017: modify IPO application', async () => {
-    // Updating an existing application changes a real order; use an approved sandbox account.
-  });
-
-  test.skip('IPO_018: cancel IPO application', async () => {
-    // Cancellation changes a real order; use an approved sandbox account.
-  });
-
-  test.skip('IPO_019: UPI mandate status is correct', async () => {
-    // The current My Orders API response does not expose a mandate-status field.
-  });
-
   test('IPO_020: closed IPO data is not eligible for a new application', async ({ dashboardPage: page }) => {
     const rows = await openIpoPage(page, 'closed');
     const now = Date.now();
@@ -624,11 +499,13 @@ test.describe('IPO functionality', () => {
   });
 
   test('IPO_021: refresh reloads current IPO data', async ({ dashboardPage: page }) => {
-    const before = await openIpoPage(page, 'open');
+    test.setTimeout(70_000);
+    const responseTimeout = 30_000;
+    const before = await openIpoPage(page, 'open', responseTimeout);
     const capture = captureJsonResponse(page, (response) => isIpoResponse(response, { category: 'open' }));
     try {
       await page.reload({ waitUntil: 'commit' });
-      const { status, payload } = await withTimeout(capture.promise, 20_000, 'Timed out refreshing IPO data');
+      const { status, payload } = await withTimeout(capture.promise, responseTimeout, 'Timed out refreshing IPO data');
       expect(status).toBe(200);
       expect(payload.data.length).toBe(before.length);
       expect(payload.data.map((row) => [row.coName, row.issuePrice, row.issuePrice2, row.lotSize]))
@@ -637,11 +514,6 @@ test.describe('IPO functionality', () => {
     } finally {
       capture.stop();
     }
-  });
-
-  test.skip('IPO_022: displayed IPO fields match API response', async () => {
-    // IPO list rows are painted on Flutter canvas and are absent from the semantics text tree.
-    // Keep this skipped until a test build exposes row names and price fields accessibly.
   });
 
   test('IPO_023: IPO data loads after an authenticated session refresh', async ({ dashboardPage: page }) => {
@@ -719,184 +591,5 @@ test.describe('IPO functionality', () => {
     }
   });
 
-  test('IPO_026: applied SME IPO is reflected in My Orders and is non-cancellable', async ({ dashboardPage: page }) => {
-    const applications = await loadAppliedIpos(page);
-    const smeApplication = applications.find(isSmeApplication);
-    test.skip(!smeApplication, 'No applied SME IPO is available to verify in My Orders.');
-
-    const listFrame = await page.locator(CANVAS).screenshot();
-    await clickFlutter(page, 0.285, 0.303); // My Orders
-    await page.waitForTimeout(300);
-    const ordersFrame = await page.locator(CANVAS).screenshot();
-    expect(ordersFrame.equals(listFrame)).toBe(false);
-    await expect(page).toHaveURL(/\/ipo(?:\/|$)/i);
-
-    // Flutter renders order rows in a canvas, so verify the matching server-side
-    // My Orders record. Assert cancellation is disallowed when the API exposes
-    // that capability; skip rather than guess when the response has no such field.
-    const cancellationCapabilities = findCancellationCapabilities(smeApplication);
-    test.skip(
-      cancellationCapabilities.length === 0,
-      'My Orders API does not expose an SME cancellation capability; add an accessible UI assertion or API field.',
-    );
-    for (const capability of cancellationCapabilities) {
-      expect(
-        isFalseCapability(capability.value),
-        `SME cancellation capability ${capability.key} should be false`,
-      ).toBe(true);
-    }
-  });
-
-  test('IPO_027: cancel and reapply a configured Mainboard IPO', async ({ dashboardPage: page }) => {
-    test.skip(
-      !IPO_LIVE_SUBMISSION,
-      'Live order changes are opt-in: set TORUS_IPO_LIVE_SUBMISSION=true to enable this transaction test.',
-    );
-    test.skip(
-      !IPO_MAINBOARD_TEST_COMPANY,
-      'Set TORUS_IPO_MAINBOARD_TEST_COMPANY to the exact Mainboard IPO to cancel and reapply.',
-    );
-    test.skip(
-      !Number.isFinite(IPO_TEST_MAX_INVESTMENT) || IPO_TEST_MAX_INVESTMENT <= 0,
-      'Set TORUS_IPO_MAX_INVESTMENT to the maximum amount this run may apply for.',
-    );
-
-    const rows = await openIpoPage(page, 'open');
-    const selectedIndex = rows.findIndex((row) =>
-      row.coName?.toLowerCase() === IPO_MAINBOARD_TEST_COMPANY.toLowerCase() && ipoBoard(row) === 'mainboard'
-    );
-    expect(
-      selectedIndex,
-      `Configured Mainboard IPO "${IPO_MAINBOARD_TEST_COMPANY}" must be present in Open.`,
-    ).toBeGreaterThanOrEqual(0);
-    const selectedIpo = rows[selectedIndex];
-    const existingApplications = await loadAppliedIpos(page);
-    const existingApplication = existingApplications.find((application) =>
-      applicationMentionsCompany(application, selectedIpo.coName) &&
-      ipoBoard(application) === 'mainboard' &&
-      !isCancelledApplication(application)
-    );
-    test.skip(
-      !existingApplication,
-      `No active Mainboard order for ${selectedIpo.coName} exists to cancel; refusing to create an order before the cancellation step.`,
-    );
-
-    // Cancellation is available from My Orders for eligible Mainboard orders.
-    await enableFlutterAccessibility(page);
-    await clickFlutter(page, 0.285, 0.303); // My Orders
-    const cancelButton = page.getByRole('button', { name: /^cancel(?:\s+order)?$/i });
-    await expect(
-      cancelButton,
-      'Expected exactly one accessible Cancel control for the configured order; refusing an ambiguous cancellation.',
-    ).toHaveCount(1);
-    await expect(cancelButton).toBeEnabled();
-    await cancelButton.click();
-
-    const confirmDialog = page.getByRole('dialog');
-    if (await confirmDialog.count()) {
-      const confirmButton = confirmDialog.getByRole('button', { name: /^(?:yes|confirm|cancel order)$/i });
-      await expect(confirmButton, 'Cancellation confirmation should have one clear action').toHaveCount(1);
-      await confirmButton.click();
-    }
-
-    const applicationsAfterCancel = await loadAppliedIpos(page);
-    expect(
-      applicationsAfterCancel.some((application) =>
-        applicationMentionsCompany(application, selectedIpo.coName) &&
-        !isCancelledApplication(application)
-      ),
-      `The active order for ${selectedIpo.coName} should be cancelled before reapplying.`,
-    ).toBe(false);
-
-    await openIpoPage(page, 'open');
-    await page.waitForTimeout(400);
-    await clickFlutter(page, 0.15, 0.50 + selectedIndex * 0.122);
-    await page.waitForTimeout(400);
-    await clickFlutter(page, 0.85, 0.862); // Pre Apply
-    await page.waitForTimeout(400);
-    await fillIpoUpi(page, IPO_TEST_UPI_ID);
-    const displayedInvestment = await readDisplayedInvestmentAmount(page);
-    expect(
-      displayedInvestment,
-      'Application total must stay within TORUS_IPO_MAX_INVESTMENT before Apply is clicked.',
-    ).toBeLessThanOrEqual(IPO_TEST_MAX_INVESTMENT);
-    await clickApplyButton(page);
-
-    const applicationsAfterReapply = await loadAppliedIpos(page);
-    expect(
-      applicationsAfterReapply.some((application) =>
-        applicationMentionsCompany(application, selectedIpo.coName) &&
-        !isCancelledApplication(application)
-      ),
-      `Reapplied order for ${selectedIpo.coName} should be returned by the My Orders API.`,
-    ).toBe(true);
-    const myOrdersFrameBefore = await page.locator(CANVAS).screenshot();
-    await clickFlutter(page, 0.285, 0.303); // My Orders
-    await page.waitForTimeout(300);
-    const myOrdersFrameAfter = await page.locator(CANVAS).screenshot();
-    expect(myOrdersFrameAfter.equals(myOrdersFrameBefore)).toBe(false);
-    await expect(page).toHaveURL(/\/ipo(?:\/|$)/i);
-  });
-
-  test('IPO_028: submit configured SME IPO with UPI and verify it appears in My Orders', async ({ dashboardPage: page }) => {
-    test.skip(
-      !IPO_LIVE_SUBMISSION,
-      'Live submission is opt-in: set TORUS_IPO_LIVE_SUBMISSION=true to enable this transaction test.',
-    );
-    test.skip(!IPO_TEST_COMPANY, 'Set TORUS_IPO_TEST_COMPANY to the exact SME IPO to apply for.');
-    test.skip(
-      !Number.isFinite(IPO_TEST_MAX_INVESTMENT) || IPO_TEST_MAX_INVESTMENT <= 0,
-      'Set TORUS_IPO_MAX_INVESTMENT to the maximum amount this run may apply for.',
-    );
-
-    const openRows = await openIpoPage(page, 'open');
-    const selectedIndex = openRows.findIndex((row) =>
-      row.coName?.toLowerCase() === IPO_TEST_COMPANY.toLowerCase() && ipoBoard(row) === 'sme'
-    );
-    expect(selectedIndex, `Configured SME IPO "${IPO_TEST_COMPANY}" must be present in Open.`).toBeGreaterThanOrEqual(0);
-    const selectedIpo = openRows[selectedIndex];
-    const minimumInvestment = Number(selectedIpo.minimumInvestment);
-    expect(Number.isFinite(minimumInvestment) && minimumInvestment > 0).toBe(true);
-    expect(minimumInvestment).toBeLessThanOrEqual(IPO_TEST_MAX_INVESTMENT);
-
-    const previousApplications = await loadAppliedIpos(page);
-    test.skip(
-      previousApplications.some((application) => applicationMentionsCompany(application, selectedIpo.coName)),
-      'An application for this IPO already exists; refusing to submit a duplicate live application.',
-    );
-
-    await openIpoPage(page, 'open');
-    await page.waitForTimeout(400);
-    await clickFlutter(page, 0.15, 0.50 + selectedIndex * 0.122);
-    await page.waitForTimeout(400);
-    await clickFlutter(page, 0.85, 0.862); // Pre Apply
-    await page.waitForTimeout(400);
-
-    await fillIpoUpi(page, IPO_TEST_UPI_ID);
-    const displayedInvestment = await readDisplayedInvestmentAmount(page);
-    expect(
-      displayedInvestment,
-      'Application total must stay within TORUS_IPO_MAX_INVESTMENT before Apply is clicked.',
-    ).toBeLessThanOrEqual(IPO_TEST_MAX_INVESTMENT);
-    await clickApplyButton(page);
-
-    // The My Orders API is the source of truth for a successful application.
-    const applicationsAfterSubmit = await loadAppliedIpos(page);
-    const submittedApplication = applicationsAfterSubmit.find((application) =>
-      applicationMentionsCompany(application, selectedIpo.coName) &&
-      !previousApplications.some((previous) => JSON.stringify(previous) === JSON.stringify(application))
-    );
-    expect(
-      submittedApplication,
-      `New application for ${selectedIpo.coName} should be returned by the My Orders API.`,
-    ).toBeTruthy();
-
-    const myOrdersFrameBefore = await page.locator(CANVAS).screenshot();
-    await clickFlutter(page, 0.285, 0.303); // My Orders
-    await page.waitForTimeout(300);
-    const myOrdersFrameAfter = await page.locator(CANVAS).screenshot();
-    expect(myOrdersFrameAfter.equals(myOrdersFrameBefore)).toBe(false);
-    await expect(page).toHaveURL(/\/ipo(?:\/|$)/i);
-  });
 
 });

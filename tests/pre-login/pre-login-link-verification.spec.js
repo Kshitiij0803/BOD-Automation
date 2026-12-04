@@ -2,7 +2,14 @@
 
 // @ts-check
 
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../fixtures');
+const { scaleTimeout } = require('../helpers/retry-timeouts');
+
+test.beforeEach(async ({ page }, testInfo) => {
+  const multiplier = Math.max(1, testInfo.retry + 1);
+  page.setDefaultTimeout(scaleTimeout(30_000, multiplier));
+  page.setDefaultNavigationTimeout(scaleTimeout(30_000, multiplier));
+});
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { ENVIRONMENT_URLS } = require('../helpers/environments');

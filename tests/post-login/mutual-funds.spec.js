@@ -1,9 +1,9 @@
 // @ts-check
 
 const { test, expect } = require('../fixtures');
-const { DASHBOARD_URL } = require('../helpers/auth');
+const { openDashboard } = require('../helpers/auth');
+const { VIEW, enableFlutterAccessibility } = require('../pages/flutter-app');
 
-const VIEW = 'flutter-view';
 const MUTUAL_FUNDS_URL = 'https://app.torusdigital.com/mutual-funds';
 
 function mutualFundsFrame(page) {
@@ -20,17 +20,8 @@ function firstArray(value, depth = 0) {
   return undefined;
 }
 
-async function enableFlutterAccessibility(page) {
-  const enableButton = page.getByRole('button', { name: /enable accessibility/i });
-  if (await enableButton.count()) {
-    await enableButton.evaluate((button) => button.click());
-    await expect(enableButton).toBeHidden();
-  }
-}
-
 async function openMutualFunds(page) {
-  await page.goto(DASHBOARD_URL, { waitUntil: 'commit' });
-  await expect(page).toHaveURL(DASHBOARD_URL);
+  await openDashboard(page);
   await expect(page.locator(VIEW)).toBeVisible();
   await enableFlutterAccessibility(page);
 
@@ -241,9 +232,27 @@ test.describe('Mutual Funds orders', () => {
 
     const payButton = mf.getByRole('button', { name: /^pay\s*₹\s?10,000$/i });
     await expect(payButton).toBeEnabled();
-    const bankTabPromise = page.context().waitForEvent('page', { timeout: 30_000 });
+    const paymentOutcomePromise = Promise.race([
+      page.context().waitForEvent('page', { timeout: 30_000 })
+        .then((bankTab) => ({ kind: 'bank-page', bankTab })),
+      mf.getByText(/something went wrong\. please try again after sometime\./i)
+        .waitFor({ state: 'visible', timeout: 30_000 })
+        .then(() => ({ kind: 'gateway-error' })),
+    ]).catch(() => ({ kind: 'timeout' }));
     await payButton.click();
-    const bankTab = await bankTabPromise;
+    const paymentOutcome = await paymentOutcomePromise;
+
+    if (paymentOutcome.kind !== 'bank-page') {
+      await test.info().attach('Netbanking payment initiation outcome', {
+        body: await mf.locator('body').screenshot(),
+        contentType: 'image/png',
+      });
+      if (paymentOutcome.kind === 'gateway-error') {
+        throw new Error('Suryoday payment initiation returned “Something went wrong” instead of opening the bank page.');
+      }
+      throw new Error('Netbanking did not open a bank page or show a payment error within 30 seconds.');
+    }
+    const { bankTab } = paymentOutcome;
 
     try {
       await expect.poll(async () => {

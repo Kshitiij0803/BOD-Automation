@@ -4,7 +4,12 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test:ipo-application": "playwright test tests/post-login/ipo.spec.js --project=chromium --grep 'IPO_027|IPO_028'"
+    "test": "node scripts/run-playwright-with-final-rerun.js",
+    "test:ipo-application": "node scripts/run-playwright-with-final-rerun.js tests/post-login/ipo.spec.js --project=chromium --grep 'IPO_027|IPO_028'",
+    "test:post-login": "node scripts/run-playwright-with-final-rerun.js tests/post-login --project=chromium --workers=1",
+    "test:stocks": "node scripts/run-playwright-with-final-rerun.js tests/post-login/stocks --project=chromium --workers=1",
+    "test:stock-orders": "node scripts/run-playwright-with-final-rerun.js 'tests/post-login/stocks/order placement and modification.spec.js' --project=chromium --workers=1",
+    "test:mobile": "node scripts/run-playwright-with-final-rerun.js \"tests/Mobile Automation.spec.js\" --project=chromium --workers=1"
   },
   "keywords": [],
   "author": "",
